@@ -1,0 +1,239 @@
+{
+  "version": 1,
+  "run_at": "2026-12-12T14:58:38+00:00",
+  "config_hash": "929fe4839073b339",
+  "start": "2026-11-15",
+  "last_bar": "2026-12-11",
+  "equity": 100000.0,
+  "regime": {
+    "label": "CRISIS",
+    "score": -1.0,
+    "confidence": 0.999041095890411,
+    "breadth": 0.0,
+    "vol_pct": 0.9972602739726028,
+    "adx": 51.46174561612237,
+    "reason": "vol 100% percentile, DD90 -46% → cash"
+  },
+  "signals": [
+    {
+      "asset": "BTCUSDT",
+      "sleeve": "trend",
+      "score": 0.0,
+      "confidence": 0.5747629857695581,
+      "reason": "sous EMA200 ou momentum insuffisant"
+    },
+    {
+      "asset": "BTCUSDT",
+      "sleeve": "meanrev",
+      "score": 0.0,
+      "confidence": 0.0,
+      "reason": "pas d'excès baissier exploitable"
+    },
+    {
+      "asset": "BTCUSDT",
+      "sleeve": "xsmom",
+      "score": 0.0,
+      "confidence": 0.0,
+      "reason": "hors du top momentum ou dispersion insuffisante"
+    },
+    {
+      "asset": "ETHUSDT",
+      "sleeve": "trend",
+      "score": 0.0,
+      "confidence": 0.6147170645924166,
+      "reason": "sous EMA200 ou momentum insuffisant"
+    },
+    {
+      "asset": "ETHUSDT",
+      "sleeve": "meanrev",
+      "score": 0.0,
+      "confidence": 0.0,
+      "reason": "pas d'excès baissier exploitable"
+    },
+    {
+      "asset": "ETHUSDT",
+      "sleeve": "xsmom",
+      "score": 0.0,
+      "confidence": 0.0,
+      "reason": "hors du top momentum ou dispersion insuffisante"
+    },
+    {
+      "asset": "SOLUSDT",
+      "sleeve": "trend",
+      "score": 0.0,
+      "confidence": 0.5860969598783905,
+      "reason": "sous EMA200 ou momentum insuffisant"
+    },
+    {
+      "asset": "SOLUSDT",
+      "sleeve": "meanrev",
+      "score": 0.0,
+      "confidence": 0.0,
+      "reason": "pas d'excès baissier exploitable"
+    },
+    {
+      "asset": "SOLUSDT",
+      "sleeve": "xsmom",
+      "score": 0.0,
+      "confidence": 0.0,
+      "reason": "hors du top momentum ou dispersion insuffisante"
+    },
+    {
+      "asset": "LTCUSDT",
+      "sleeve": "trend",
+      "score": 0.0,
+      "confidence": 0.5006575820994188,
+      "reason": "sous EMA200 ou momentum insuffisant"
+    },
+    {
+      "asset": "LTCUSDT",
+      "sleeve": "meanrev",
+      "score": 0.0,
+      "confidence": 0.0,
+      "reason": "pas d'excès baissier exploitable"
+    },
+    {
+      "asset": "LTCUSDT",
+      "sleeve": "xsmom",
+      "score": 0.0,
+      "confidence": 0.0,
+      "reason": "hors du top momentum ou dispersion insuffisante"
+    },
+    {
+      "asset": "XRPUSDT",
+      "sleeve": "trend",
+      "score": 0.0,
+      "confidence": 0.6153905495841181,
+      "reason": "sous EMA200 ou momentum insuffisant"
+    },
+    {
+      "asset": "XRPUSDT",
+      "sleeve": "meanrev",
+      "score": 0.0,
+      "confidence": 0.0,
+      "reason": "pas d'excès baissier exploitable"
+    },
+    {
+      "asset": "XRPUSDT",
+      "sleeve": "xsmom",
+      "score": 0.0,
+      "confidence": 0.0,
+      "reason": "hors du top momentum ou dispersion insuffisante"
+    },
+    {
+      "asset": "BNBUSDT",
+      "sleeve": "trend",
+      "score": 0.0,
+      "confidence": 0.5736506813995619,
+      "reason": "sous EMA200 ou momentum insuffisant"
+    },
+    {
+      "asset": "BNBUSDT",
+      "sleeve": "meanrev",
+      "score": 0.0,
+      "confidence": 0.0,
+      "reason": "pas d'excès baissier exploitable"
+    },
+    {
+      "asset": "BNBUSDT",
+      "sleeve": "xsmom",
+      "score": 0.0,
+      "confidence": 0.0,
+      "reason": "hors du top momentum ou dispersion insuffisante"
+    },
+    {
+      "asset": "LINKUSDT",
+      "sleeve": "trend",
+      "score": 0.0,
+      "confidence": 0.5955982475637738,
+      "reason": "sous EMA200 ou momentum insuffisant"
+    },
+    {
+      "asset": "LINKUSDT",
+      "sleeve": "meanrev",
+      "score": 0.0,
+      "confidence": 0.0,
+      "reason": "pas d'excès baissier exploitable"
+    },
+    {
+      "asset": "LINKUSDT",
+      "sleeve": "xsmom",
+      "score": 0.0,
+      "confidence": 0.0,
+      "reason": "hors du top momentum ou dispersion insuffisante"
+    },
+    {
+      "asset": "AVAXUSDT",
+      "sleeve": "trend",
+      "score": 0.0,
+      "confidence": 0.49045835435264873,
+      "reason": "sous EMA200 ou momentum insuffisant"
+    },
+    {
+      "asset": "AVAXUSDT",
+      "sleeve": "meanrev",
+      "score": 0.0,
+      "confidence": 0.0,
+      "reason": "pas d'excès baissier exploitable"
+    },
+    {
+      "asset": "AVAXUSDT",
+      "sleeve": "xsmom",
+      "score": 0.0,
+      "confidence": 0.0,
+      "reason": "hors du top momentum ou dispersion insuffisante"
+    }
+  ],
+  "targets": [
+    {
+      "asset": "BTCUSDT",
+      "weight": 0.0,
+      "score": 0.0,
+      "reason": "régime CRISIS → cash"
+    },
+    {
+      "asset": "ETHUSDT",
+      "weight": 0.0,
+      "score": 0.0,
+      "reason": "régime CRISIS → cash"
+    },
+    {
+      "asset": "SOLUSDT",
+      "weight": 0.0,
+      "score": 0.0,
+      "reason": "régime CRISIS → cash"
+    },
+    {
+      "asset": "LTCUSDT",
+      "weight": 0.0,
+      "score": 0.0,
+      "reason": "régime CRISIS → cash"
+    },
+    {
+      "asset": "XRPUSDT",
+      "weight": 0.0,
+      "score": 0.0,
+      "reason": "régime CRISIS → cash"
+    },
+    {
+      "asset": "BNBUSDT",
+      "weight": 0.0,
+      "score": 0.0,
+      "reason": "régime CRISIS → cash"
+    },
+    {
+      "asset": "LINKUSDT",
+      "weight": 0.0,
+      "score": 0.0,
+      "reason": "régime CRISIS → cash"
+    },
+    {
+      "asset": "AVAXUSDT",
+      "weight": 0.0,
+      "score": 0.0,
+      "reason": "régime CRISIS → cash"
+    }
+  ],
+  "orders": [],
+  "portfolio_vol": 0.0
+}
