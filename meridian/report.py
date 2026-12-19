@@ -16,9 +16,13 @@ import numpy as np
 import pandas as pd
 
 from .agents.supervisor import SupervisorAgent
+from .backtest import BacktestResult
 from .config import ROOT, get
+from .data import load_panel, quality_report
 from .metrics import monthly_returns
-from .types import Decision
+from . import indicators as ta
+from .portfolio import Book
+from .types import Decision, OrderIntent, Regime, Signal, Target
 
 RUNS = os.path.join(ROOT, "runs")
 REPORTS = os.path.join(ROOT, "reports")
@@ -105,12 +109,15 @@ def _inline(text: str) -> str:
     return "".join(chunks)
 
 
-def _svg_equity(equity: pd.Series, benchmark: pd.Series) -> str:
+def _svg_equity(equity: pd.Series, benchmark: pd.Series | None) -> str:
     width, height = 1080, 340
     left, right, top, bottom = 74, 24, 22, 38
     plot_w, plot_h = width - left - right, height - top - bottom
     eq = equity.dropna()
-    bench = benchmark.reindex(eq.index).dropna()
+    if benchmark is not None:
+        bench = benchmark.reindex(eq.index).dropna()
+    else:
+        bench = pd.Series(dtype=float)
     values = np.concatenate([eq.values, bench.values]) if len(bench) else eq.values
     if len(eq) < 2:
         return "<p>Pas assez de données.</p>"
@@ -158,6 +165,16 @@ def _svg_equity(equity: pd.Series, benchmark: pd.Series) -> str:
             f'<line x1="{xx:.1f}" y1="{top}" x2="{xx:.1f}" y2="{top+plot_h}" stroke="#1b273d" stroke-width="1"/>'
             f'<text x="{xx:.1f}" y="{height-14}" fill="#7f8ea8" font-size="11" text-anchor="middle">{eq.index[i].strftime("%Y-%m")}</text>'
         )
+    legend_rows = [
+        '  <g font-size="12" fill="#c9d4e5">',
+        f'    <rect x="{left+12}" y="{top+10}" width="12" height="3" fill="#d4af37"/>',
+        f'    <text x="{left+30}" y="{top+15}">Meridian</text>',
+    ]
+    if benchmark is not None:
+        legend_rows.append(f'    <rect x="{left+110}" y="{top+10}" width="12" height="3" fill="#5d6b82"/>')
+        legend_rows.append(f'    <text x="{left+128}" y="{top+15}">BTC buy &amp; hold</text>')
+    legend_rows.append("  </g>")
+    legend_html = "\n".join(legend_rows)
     return f"""
 <svg viewBox="0 0 {width} {height}" width="100%" role="img" aria-label="Courbe d'equity">
   <defs>
@@ -171,12 +188,7 @@ def _svg_equity(equity: pd.Series, benchmark: pd.Series) -> str:
   <path d="{bpath}" fill="none" stroke="#5d6b82" stroke-width="1.4" stroke-dasharray="5 5"/>
   <path d="{path}" fill="none" stroke="#d4af37" stroke-width="2.2"/>
   <circle cx="{x(len(eq)-1,len(eq)):.1f}" cy="{y(eq.iloc[-1]):.1f}" r="4" fill="#d4af37"/>
-  <g font-size="12" fill="#c9d4e5">
-    <rect x="{left+12}" y="{top+10}" width="12" height="3" fill="#d4af37"/>
-    <text x="{left+30}" y="{top+15}">Meridian</text>
-    <rect x="{left+110}" y="{top+10}" width="12" height="3" fill="#5d6b82"/>
-    <text x="{left+128}" y="{top+15}">BTC buy &amp; hold</text>
-  </g>
+{legend_html}
 </svg>"""
 
 
@@ -246,7 +258,7 @@ def _allocation_rows(result, cfg: dict) -> str:
         return ""
     equity = result.equity.iloc[-1]
     rows = []
-    positions = result.book.positions
+    positions = result.book.positions if result.book is not None else {}
     for target in sorted(decision.targets, key=lambda t: t.weight, reverse=True):
         if target.weight <= 1e-9 and target.asset not in positions:
             continue
@@ -259,11 +271,12 @@ def _allocation_rows(result, cfg: dict) -> str:
             f"<td>{_money(target.weight*equity)}</td><td>{stop}</td>"
             f"<td>{html.escape(sleeve)}</td><td class='barcell'>{bar}</td></tr>"
         )
-    cash = result.book.cash
-    rows.append(
-        f"<tr class='cashrow'><td><strong>Cash</strong></td><td>{_pct(cash/equity if equity else 0)}</td>"
-        f"<td>{_money(cash)}</td><td>—</td><td>—</td><td></td></tr>"
-    )
+    if result.book is not None:
+        cash = result.book.cash
+        rows.append(
+            f"<tr class='cashrow'><td><strong>Cash</strong></td><td>{_pct(cash/equity if equity else 0)}</td>"
+            f"<td>{_money(cash)}</td><td>—</td><td>—</td><td></td></tr>"
+        )
     return "".join(rows)
 
 
@@ -290,9 +303,10 @@ def _research_section(research: dict | None) -> str:
     wf = research.get("walkforward", {})
     mc = research.get("montecarlo", {})
     rows = []
+    oos_label = "OOS nouveau compte" if "oos_continuous" in sel else "Out-of-sample"
     for key, label in (
         ("is", "In-sample"),
-        ("oos", "OOS nouveau compte"),
+        ("oos", oos_label),
         ("oos_continuous", "OOS continu"),
         ("full", "Période complète"),
     ):
@@ -379,6 +393,277 @@ def _research_section(research: dict | None) -> str:
 </section>"""
 
 
+def _decision_from_dict(d: dict) -> Decision:
+    """Recrée un Decision à partir de sa sérialisation (latest_decision.json)."""
+    regime = d.get("regime") or {}
+    signals = [
+        Signal(
+            asset=str(s.get("asset", "")),
+            sleeve=str(s.get("sleeve", "")),
+            score=float(s.get("score", 0.0)),
+            confidence=float(s.get("confidence", 0.0)),
+            reason=str(s.get("reason", "")),
+        )
+        for s in d.get("signals", [])
+    ]
+    targets = [
+        Target(
+            asset=str(t.get("asset", "")),
+            weight=float(t.get("weight", 0.0)),
+            score=float(t.get("score", 0.0)),
+            reason=str(t.get("reason", "")),
+        )
+        for t in d.get("targets", [])
+    ]
+    orders = [
+        OrderIntent(
+            asset=str(o.get("asset", "")),
+            target_weight=float(o.get("target_weight", 0.0)),
+            reason=str(o.get("reason", "")),
+        )
+        for o in d.get("orders", [])
+    ]
+    ts = pd.Timestamp(d["ts"]) if d.get("ts") else None
+    return Decision(
+        ts=ts,
+        regime=Regime(
+            label=str(regime.get("label", "")),
+            score=float(regime.get("score", 0.0)),
+            confidence=float(regime.get("confidence", 0.0)),
+            breadth=float(regime.get("breadth", 0.0)),
+            vol_pct=float(regime.get("vol_pct", 0.0)),
+            adx=float(regime.get("adx", 0.0)),
+            reason=str(regime.get("reason", "")),
+        ),
+        signals=signals,
+        targets=targets,
+        orders=orders,
+        risk_notes=list(d.get("risk_notes", [])),
+        gross_target=float(d.get("gross_target", 0.0)),
+        portfolio_vol=float(d.get("portfolio_vol", 0.0)),
+        equity=float(d.get("equity", 0.0)),
+    )
+
+
+def _rebuild_book(initial_equity: float, trades: list[dict]) -> Book | None:
+    """Reconstruit un Book minimal à partir des trades stockés.
+
+    Les quantités, la cash et le sleeve sont exacts ; average price et stop
+    sont des approximations (les trades n'enregistrent pas le stop de l'ordre).
+    Retourne None si aucun trade ne peut être rejoué.
+    """
+    book = Book(cash=float(initial_equity))
+    for t in trades:
+        try:
+            ts = pd.Timestamp(t["ts"])
+            qty = float(t["qty"])
+            price = float(t["price"])
+            fee = float(t["fee"])
+            if t["side"] == "BUY":
+                book.buy(
+                    ts,
+                    str(t["asset"]),
+                    qty,
+                    price,
+                    fee,
+                    str(t.get("reason", "")),
+                    stop=None,
+                    sleeve=str(t.get("sleeve", "") or ""),
+                )
+            else:
+                book.sell(ts, str(t["asset"]), qty, price, fee, str(t.get("reason", "")))
+        except Exception:
+            continue
+    return book
+
+
+def _set_position_stops(book: Book, trades: list[dict], panel: dict[str, pd.DataFrame], cfg: dict) -> None:
+    """Remplit le stop des positions encore ouvertes, à partir des trades
+    et des données de marché (ATR, stop mult, trailing).
+
+    Le stop d'une position = open du jour d'entrée - mult * ATR de la veille
+    (mult = mr_stop_atr pour meanrev, stop_atr sinon), puis le trailing
+    lève le stop pour les sleeves trend/xsmom.
+    """
+    if book is None or not book.positions:
+        return
+    risk = cfg.get("risk", {}) if isinstance(cfg, dict) else {}
+    atr_win = int(risk.get("atr_win", 14) or 14)
+    stop_atr = float(risk.get("stop_atr", 6.0) or 0.0)
+    mr_stop_atr = float(risk.get("mr_stop_atr", 2.0) or 0.0)
+    trail_atr = float(risk.get("trail_atr", 0.0) or 0.0)
+
+    for asset, pos in list(book.positions.items()):
+        buys = [t for t in trades if str(t.get("asset")) == asset and t.get("side") == "BUY"]
+        if not buys:
+            continue
+        last_buy = max(buys, key=lambda t: str(t.get("ts", "")))
+        entry_date = pd.Timestamp(last_buy["ts"]).normalize()
+        sleeve = str(last_buy.get("sleeve", "") or "") or pos.sleeve
+        df = panel.get(asset)
+        if df is None or df.empty:
+            continue
+        mult = mr_stop_atr if sleeve == "meanrev" else stop_atr
+        stop = None
+        try:
+            prev = df.loc[df.index < entry_date]
+            open_px = float(df.loc[entry_date, "open"]) if entry_date in df.index else (
+                float(prev["open"].iloc[-1]) if len(prev) else float(pos.avg_price)
+            )
+            atr_series = ta.atr(df, atr_win)
+            past = atr_series[atr_series.index < entry_date]
+            atr_prev = float(past.iloc[-1]) if len(past) else None
+            if atr_prev is not None and open_px > 0 and mult > 0:
+                stop = max(0.0, open_px - mult * atr_prev)
+        except Exception:
+            stop = None
+        if stop is None:
+            continue
+        if sleeve in ("trend", "xsmom") and trail_atr > 0:
+            try:
+                atr_series = ta.atr(df, atr_win)
+                closes = df["close"]
+                cand = [float(c) - trail_atr * float(a)
+                        for c, a in zip(closes.values, atr_series.values) if c > 0 and pd.notna(a)]
+                if cand:
+                    stop = max(stop, max(cand))
+            except Exception:
+                pass
+        pos.stop = stop
+        try:
+            if len(df) > 0:
+                pos.last_price = float(df["close"].iloc[-1])
+        except Exception:
+            pass
+
+
+def load_run(run_dir: str) -> dict:
+    """Charge les artefacts d'un run stocké, sans rejouer le backtest.
+
+    Le run doit contenir ``config.json``, ``metrics.json`` et ``equity.csv``.
+    ``trades.csv``, ``decisions.json``, ``latest_decision.json`` et ``memo.md``
+    sont lus s'ils existent.
+    """
+    run_dir = os.path.abspath(run_dir)
+    if not os.path.isdir(run_dir):
+        raise FileNotFoundError(f"run introuvable : {run_dir}")
+    with open(os.path.join(run_dir, "config.json"), "r", encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    with open(os.path.join(run_dir, "metrics.json"), "r", encoding="utf-8") as fh:
+        metrics = json.load(fh)
+    equity_df = pd.read_csv(os.path.join(run_dir, "equity.csv"), index_col=0)
+    equity = equity_df["equity"].copy()
+    equity.index = pd.DatetimeIndex(equity.index)
+    trades_path = os.path.join(run_dir, "trades.csv")
+    if os.path.exists(trades_path):
+        trades = pd.read_csv(trades_path).to_dict(orient="records")
+    else:
+        trades = []
+    decisions_path = os.path.join(run_dir, "decisions.json")
+    if os.path.exists(decisions_path):
+        with open(decisions_path, "r", encoding="utf-8") as fh:
+            decisions = json.load(fh)
+    else:
+        decisions = []
+    latest_decision = None
+    latest_path = os.path.join(run_dir, "latest_decision.json")
+    if os.path.exists(latest_path):
+        with open(latest_path, "r", encoding="utf-8") as fh:
+            latest_decision = _decision_from_dict(json.load(fh))
+    memo = None
+    memo_path = os.path.join(run_dir, "memo.md")
+    if os.path.exists(memo_path):
+        with open(memo_path, "r", encoding="utf-8") as fh:
+            memo = fh.read()
+    benchmark = None
+    quality = None
+    panel = None
+    try:
+        panel = load_panel(cfg)
+        if len(equity) and len(panel):
+            hi = equity.index.max()
+            panel = {symbol: frame[frame.index <= hi] for symbol, frame in panel.items()}
+            run_end = hi
+        else:
+            run_end = None
+        quality = quality_report(cfg, panel, now=run_end)
+        btc = panel["BTCUSDT"]["close"].reindex(equity.index)
+        initial = float(metrics.get("initial_equity", 100000.0))
+        benchmark = initial * btc / btc.iloc[0]
+    except Exception:
+        benchmark = None
+        quality = None
+    book = _rebuild_book(float(metrics.get("initial_equity", 100000.0)), trades)
+    if book is not None and panel:
+        _set_position_stops(book, trades, panel, cfg)
+    start = metrics.get("start") or (str(equity.index[0].date()) if len(equity) else None)
+    end = metrics.get("end") or (str(equity.index[-1].date()) if len(equity) else None)
+    assets = list(cfg.get("universe", []))
+    return {
+        "cfg": cfg,
+        "metrics": metrics,
+        "equity": equity,
+        "benchmark": benchmark,
+        "quality": quality,
+        "trades": trades,
+        "decisions": decisions,
+        "latest_decision": latest_decision,
+        "memo": memo,
+        "book": book,
+        "start": start,
+        "end": end,
+        "assets": assets,
+    }
+
+
+def build_report_from_run(
+    run_dir: str,
+    research: dict | None = None,
+    output_dir: str | None = None,
+) -> str:
+    """Reconstruit le rapport HTML d'un run existant, sans rejouer le backtest.
+
+    Toutes les données du rapport (métriques, courbe d'equity, trades,
+    décisions, memo) sont lues dans le run stocké ; le moteur de backtest
+    n'est pas exécuté.
+    """
+    run = load_run(run_dir)
+    local_research = None
+    for cand in (run_dir, os.path.dirname(run_dir)):
+        cand_path = os.path.join(cand, "research.json")
+        if os.path.isfile(cand_path):
+            local_research = cand_path
+            break
+    if local_research is not None:
+        with open(local_research, "r", encoding="utf-8") as fh:
+            research = json.load(fh)
+    result = BacktestResult(
+        equity=run["equity"],
+        benchmark=run["benchmark"],
+        gross=None,
+        trades=run["trades"],
+        decisions=run["decisions"],
+        metrics=run["metrics"],
+        book=run["book"],
+        latest_decision=run["latest_decision"],
+        latest_execution=None,
+        governor=None,
+        start=run["start"],
+        end=run["end"],
+        assets=run["assets"],
+    )
+    path = build_report(
+        result,
+        run["cfg"],
+        quality=run["quality"],
+        research=research,
+        output_dir=output_dir or run_dir,
+        tag=os.path.basename(os.path.normpath(run_dir)),
+        memo_text=run["memo"],
+    )
+    return path
+
+
 def build_report(
     result,
     cfg: dict,
@@ -386,24 +671,26 @@ def build_report(
     research: dict | None = None,
     output_dir: str | None = None,
     tag: str | None = None,
+    memo_text: str | None = None,
 ) -> str:
     tag = tag or datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     out_dir = output_dir or os.path.join(RUNS, tag)
     os.makedirs(out_dir, exist_ok=True)
     metrics = result.metrics
     benchmark = metrics.get("benchmark", {})
-    supervisor = SupervisorAgent(cfg)
-    memo = (
-        supervisor.memo(
+    if memo_text is not None:
+        memo = memo_text
+    elif result.latest_decision and result.governor:
+        supervisor = SupervisorAgent(cfg)
+        memo = supervisor.memo(
             result.latest_decision,
             result.book,
             result.governor,
             result.latest_execution,
             quality,
         )
-        if result.latest_decision and result.governor
-        else "# Memo indisponible"
-    )
+    else:
+        memo = "# Memo indisponible"
     with open(os.path.join(out_dir, "memo.md"), "w", encoding="utf-8") as fh:
         fh.write(memo)
     with open(os.path.join(out_dir, "metrics.json"), "w", encoding="utf-8") as fh:

@@ -1,0 +1,14 @@
+[Unit]
+Description=Meridian — timer du rééquilibrage live quotidien
+Documentation=file:/opt/meridian/docs/LIVE_OPERATIONS.md
+
+[Timer]
+# 00:35 UTC = 00:35 à Abidjan (GMT). Une marge après la clôture 00:00 UTC.
+OnCalendar=*-*-* 00:35:00 UTC
+AccuracySec=1min
+RandomizedDelaySec=60
+Persistent=true
+Unit=meridian-live.service
+
+[Install]
+WantedBy=timers.target

@@ -26,6 +26,13 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _safe_float(value: Any) -> float:
+    try:
+        return float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def split_symbol(asset: str, quote: str) -> str:
     """``BTCUSDT`` + ``USDT`` -> ``BTC/USDT``."""
     quote = quote.upper()
@@ -210,6 +217,21 @@ class CcxtExchange:
         amount_min = (limits.get("amount") or {}).get("min") or 0.0
         return max(float(cost_min), float(amount_min) * float(price))
 
+    def _client_order_params(self, client_order_id: str) -> dict:
+        """Mappe l'identifiant client sur le nom attendu par l'exchange.
+
+        Un identifiant client déterministe permet à l'exchange de refuser un
+        doublon si le processus est relancé après un crash.
+        """
+        mapping = {
+            "binance": {"newClientOrderId": client_order_id},
+            "bybit": {"orderLinkId": client_order_id},
+            "okx": {"clOrdId": client_order_id},
+            "kucoin": {"clientOid": client_order_id},
+            "coinbase": {"client_order_id": client_order_id},
+        }
+        return mapping.get(self.exchange_id, {"clientOrderId": client_order_id})
+
     def create_order(
         self,
         asset: str,
@@ -218,8 +240,14 @@ class CcxtExchange:
         order_type: str = "market",
         price: float | None = None,
         params: dict | None = None,
+        client_order_id: str | None = None,
     ) -> dict:
-        """Envoie un ordre spot. ``side`` vaut ``BUY`` ou ``SELL``."""
+        """Envoie un ordre spot. ``side`` vaut ``BUY`` ou ``SELL``.
+
+        ``client_order_id`` est transmis à l'exchange quand il le supporte.
+        Il doit rester stable pour une même bougie, un même actif et un même
+        sens, afin qu'un rerun ne crée pas un second ordre.
+        """
         symbol = split_symbol(asset, self.quote)
         amount = self.amount_to_precision(asset, qty)
         if amount <= 0:
@@ -228,21 +256,92 @@ class CcxtExchange:
         if side not in ("buy", "sell"):
             raise ExchangeError(f"side invalide: {side}")
         order_type = order_type.lower()
+        request_params = dict(params or {})
+        if client_order_id:
+            request_params.update(self._client_order_params(client_order_id))
         try:
             if order_type == "limit":
                 if price is None or price <= 0:
                     raise ExchangeError("prix limite absent")
                 px = self.price_to_precision(asset, price)
                 return self.exchange.create_order(
-                    symbol, "limit", side, amount, px, params or {}
+                    symbol, "limit", side, amount, px, request_params
                 )
             return self.exchange.create_order(
-                symbol, "market", side, amount, None, params or {}
+                symbol, "market", side, amount, None, request_params
             )
         except ExchangeError:
             raise
         except Exception as exc:
             raise ExchangeError(f"ordre refusé par l'exchange ({symbol} {side}): {exc}") from exc
+
+    def probe(self) -> dict:
+        """Test de connexion en lecture seule, sans lire les prix du mandat."""
+        try:
+            raw = self.exchange.fetch_balance()
+        except Exception as exc:
+            raise ExchangeError(f"test de connexion impossible: {exc}") from exc
+        free = raw.get("free") or {}
+        total = raw.get("total") or {}
+        nonzero = sorted(
+            asset
+            for asset, value in total.items()
+            if _safe_float(value) > 0
+        )
+        return {
+            "exchange_id": self.exchange_id,
+            "sandbox": self.sandbox,
+            "quote": self.quote,
+            "quote_free": _safe_float(free.get(self.quote, 0.0)),
+            "quote_total": _safe_float(total.get(self.quote, 0.0)),
+            "assets": nonzero,
+            "fetched_at": _now(),
+        }
+
+    def fetch_open_orders(self, assets: list[str]) -> list[dict]:
+        """Liste les ordres ouverts des actifs du mandat.
+
+        On interroge chaque marché séparément : certains exchanges refusent
+        ``fetch_open_orders`` sans symbole. Une erreur est remontée : mieux
+        vaut bloquer un run live que d'ignorer un ordre orphelin.
+        """
+        out: list[dict] = []
+        for asset in assets:
+            symbol = split_symbol(asset, self.quote)
+            try:
+                orders = self.exchange.fetch_open_orders(symbol)
+            except Exception as exc:
+                raise ExchangeError(
+                    f"lecture des ordres ouverts impossible pour {symbol}: {exc}"
+                ) from exc
+            for order in orders or []:
+                item = dict(order)
+                item.setdefault("symbol", symbol)
+                out.append(item)
+        return out
+
+    def fetch_order_by_client_id(self, asset: str, client_order_id: str) -> dict:
+        """Retrouve un ordre par son identifiant client, si l'exchange le permet."""
+        symbol = split_symbol(asset, self.quote)
+        candidates = [
+            {"clientOrderId": client_order_id},
+            {"origClientOrderId": client_order_id},
+            {"orderLinkId": client_order_id},
+            {"clOrdId": client_order_id},
+            {"clientOid": client_order_id},
+        ]
+        errors: list[str] = []
+        for params in candidates:
+            try:
+                order = self.exchange.fetch_order(None, symbol, params)
+                if order:
+                    return order
+            except Exception as exc:
+                errors.append(str(exc))
+        raise ExchangeError(
+            f"ordre introuvable par clientOrderId {client_order_id} sur {symbol}: "
+            + (errors[-1] if errors else "méthode non supportée")
+        )
 
     def close(self) -> None:
         close = getattr(self.exchange, "close", None)

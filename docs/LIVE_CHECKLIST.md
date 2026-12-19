@@ -1,13 +1,26 @@
 # Checklist — passage en compte réel
 
 Cette checklist est volontairement stricte. Le mode réel de Meridian est
-**opt-in** : une clé API présente dans `.env` ne suffit jamais à envoyer un
+**opt-in** : une clé API présente dans `.env.live` ne suffit jamais à envoyer un
 ordre. Il faut aussi `trade --execute --confirm` et
 `MERIDIAN_LIVE_CONFIRM=YES`.
 
 > Meridian est un outil de recherche. Le backtest et le paper ne prouvent pas
 > la rentabilité future. Ne risquez que du capital dont la perte totale est
 > supportable.
+
+## Flux rapide (recommandé)
+
+```bash
+python3 -m pip install -e ".[live]"
+python3 -m meridian connect          # écrit .env.live, teste la clé, aucun ordre
+export MERIDIAN_ENV_FILE=.env.live
+python3 -m meridian doctor           # doit être OK ou WARN, jamais FAIL
+python3 -m meridian account          # lecture seule, testnet par défaut
+python3 -m meridian trade            # dry-run, aucun ordre
+```
+
+Ne passer à `--execute` qu'après avoir coché les sections ci-dessous.
 
 ---
 
@@ -45,15 +58,18 @@ Si une case n'est pas cochée, rester en paper.
 
 ---
 
-## 2. Installation et `.env`
+## 2. Installation et `.env.live`
 
 ```bash
 cd /root/meridian
 python3 -m pip install -e ".[live]"
-cp .env.example .env      # si .env n'existe pas encore
+python3 -m meridian connect
+export MERIDIAN_ENV_FILE=.env.live
 ```
 
-Remplir `.env` :
+Le wizard `connect` écrit `.env.live` en `chmod 600`, teste la clé en lecture
+seule et laisse `MERIDIAN_LIVE_CONFIRM=NO`. Il refuse d'écrire si le test
+échoue. Pour un remplissage manuel, le fichier ressemble à :
 
 ```dotenv
 MERIDIAN_EXCHANGE_ID=binance
@@ -63,11 +79,11 @@ MERIDIAN_EXCHANGE_PASSPHRASE=        # seulement si l'exchange en exige une
 MERIDIAN_EXCHANGE_SANDBOX=true       # testnet d'abord
 MERIDIAN_QUOTE=USDT
 MERIDIAN_LIVE_CONFIRM=NO             # YES seulement au moment d'exécuter
-MERIDIAN_MAX_ORDER_USD=250
-MERIDIAN_MAX_DAILY_TURNOVER_USD=1000
+MERIDIAN_MAX_ORDER_USD=25
+MERIDIAN_MAX_DAILY_TURNOVER_USD=100
 ```
 
-- [ ] `.env` est bien ignoré par git : `git check-ignore -v .env`.
+- [ ] `.env.live` est bien ignoré par git : `git check-ignore -v .env.live`.
 - [ ] Aucune clé n'apparaît dans `README.md`, un test, un log ou un commit.
 - [ ] Les plafonds `MAX_ORDER_USD` et `MAX_DAILY_TURNOVER_USD` sont adaptés à
       la taille du compte. Ils doivent rester petits au début.
@@ -76,11 +92,13 @@ Vérification locale, sans réseau :
 
 ```bash
 python3 -m meridian live-status
+python3 -m meridian doctor
 ```
 
-- [ ] Le fichier `.env` est détecté.
+- [ ] Le fichier `.env.live` est détecté.
 - [ ] L'exchange et le mode (TESTNET/MAINNET) sont corrects.
 - [ ] Les clés sont présentes.
+- [ ] `doctor` ne renvoie aucun `FAIL`.
 - [ ] `MERIDIAN_LIVE_CONFIRM` vaut `NO` en dehors d'une exécution volontaire.
 
 ---
@@ -127,26 +145,40 @@ Conditions obligatoires :
 
 - [ ] Testnet validé au moins une fois de bout en bout.
 - [ ] Plafonds très bas (`MAX_ORDER_USD=25` ou `50` pour un premier essai).
-- [ ] `MERIDIAN_LIVE_CONFIRM=YES` dans `.env`.
+- [ ] `MERIDIAN_LIVE_CONFIRM=YES` dans `.env.live`.
+- [ ] `doctor` est OK/WARN, sans `FAIL`, et aucune intention en attente.
 - [ ] Je suis devant l'écran et je peux couper immédiatement.
 
 ```bash
+export MERIDIAN_ENV_FILE=.env.live
+python3 -m meridian doctor --online
 python3 -m meridian trade --mainnet --execute --confirm
 ```
 
 - [ ] Les ordres apparaissent sur l'exchange.
 - [ ] Les quantités et les prix correspondent au plan.
-- [ ] `runs/live/journal.jsonl` contient l'entrée du jour.
+- [ ] `runs/live/journal.jsonl` contient `intent`, `sent` et `done`.
 - [ ] `runs/live/state.json` a été mis à jour.
 - [ ] Le solde et les positions après exécution sont cohérents.
+- [ ] Un rerun de la même bougie est refusé (garde `last_bar`).
 
 Remettre `MERIDIAN_LIVE_CONFIRM=NO` après l'exécution.
+
+Si un crash laisse une intention non résolue :
+
+```bash
+python3 -m meridian reconcile --online
+python3 -m meridian reconcile --accept <clientOrderId> --yes   # après vérification
+python3 -m meridian reconcile --repair-state
+```
 
 ---
 
 ## 6. Après chaque séance
 
 - [ ] Vérifier `python3 -m meridian live-status`.
+- [ ] Vérifier `python3 -m meridian doctor`.
+- [ ] Vérifier `python3 -m meridian reconcile` (aucune intention en attente).
 - [ ] Vérifier `python3 -m meridian account --mainnet`.
 - [ ] Vérifier `python3 -m meridian monitor`.
 - [ ] Comparer les positions réelles au plan et au paper.

@@ -342,7 +342,7 @@ def ensure_data(cfg: dict, quiet: bool = False, allow_synthetic: bool = True) ->
         return synthetic_panel(cfg), "synthetic"
 
 
-def quality_report(cfg: dict, panel: dict[str, pd.DataFrame]) -> dict:
+def quality_report(cfg: dict, panel: dict[str, pd.DataFrame], now: pd.Timestamp | None = None) -> dict:
     interval = cfg.get("interval", "1d")
     step_days = {"1d": 1, "4h": 0.1667, "1h": 0.0417}.get(interval, 1)
     report: dict[str, dict] = {}
@@ -359,7 +359,8 @@ def quality_report(cfg: dict, panel: dict[str, pd.DataFrame]) -> dict:
                 | (df["high"] < df["low"])
             ).sum()
         )
-        stale = int((pd.Timestamp.now(tz="UTC") - df.index[-1]).days)
+        ref_now = now if now is not None else pd.Timestamp.now(tz="UTC")
+        stale = int((ref_now - df.index[-1]).days)
         dupes = int(df.index.duplicated().sum())
         status = "OK"
         if ohlc_bad or dupes or df.isna().any().any():

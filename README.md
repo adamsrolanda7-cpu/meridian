@@ -558,6 +558,49 @@ Sur un VPS, un timer `systemd` peut remplacer cron. Un petit serveur
 ordre réel. Sur Android/Termux, cron n'est pas installé et le système peut
 suspendre les tâches : un VPS est plus fiable pour l'hébergement.
 
+### Brancher un compte réel : `connect`
+
+Le branchement se fait en une commande interactive. Le wizard ne trade pas :
+il collecte les informations, teste la clé en lecture seule et écrit
+`.env.live` en `chmod 600`.
+
+```bash
+python3 -m meridian connect
+```
+
+Il demande l'exchange, le mode (testnet/mainnet), la clé API, le secret, la
+passphrase éventuelle, la devise et les plafonds. En mainnet, il exige de
+taper `MAINNET` pour confirmer. Il refuse d'écrire si le test de connexion
+échoue.
+
+Ensuite :
+
+```bash
+export MERIDIAN_ENV_FILE=.env.live
+python3 -m meridian live-status
+python3 -m meridian doctor
+python3 -m meridian account          # lecture seule
+python3 -m meridian trade            # dry-run, aucun ordre
+```
+
+Le mode réel reste verrouillé : `--mainnet --execute --confirm` et
+`MERIDIAN_LIVE_CONFIRM=YES` sont nécessaires. `doctor` vérifie le fichier,
+les permissions, les clés, les plafonds, l'état live et les intentions en
+attente. `doctor --online` teste aussi la connexion et les ordres ouverts.
+
+Après un crash entre l'envoi d'un ordre et l'écriture de l'état, le journal
+`runs/live/journal.jsonl` contient une intention non résolue. Le prochain run
+est bloqué. Utiliser :
+
+```bash
+python3 -m meridian reconcile --online
+python3 -m meridian reconcile --accept <clientOrderId> --yes
+python3 -m meridian reconcile --repair-state
+```
+
+`reconcile` ne devine jamais : `--accept` et `--fail` exigent `--yes` après
+vérification manuelle sur l'exchange.
+
 ### GitHub Actions (option cloud)
 
 Le workflow `.github/workflows/meridian-daily.yml` exécute la séance chaque
@@ -578,6 +621,25 @@ branche d'état est refusé, autoriser l'écriture dans Settings → Actions →
 General → Workflow permissions. GitHub peut retarder les crons et désactive
 les workflows planifiés après 60 jours sans activité du dépôt ;
 `workflow_dispatch` permet de relancer manuellement.
+
+**Le live ne doit pas tourner sur GitHub Actions.** Pas d'IP fixe (donc pas
+d'allowlist API), runners souvent hors de la zone de l'exchange, cron non
+garanti, état persisté par branche/artefact et secrets exposés aux
+dépendances. Garder Actions pour le paper, et exécuter le live sur un VPS
+avec IP fixe :
+
+```bash
+# Sur le VPS, après `connect` et `doctor` :
+sudo cp deploy/meridian-live.service /etc/systemd/system/
+sudo cp deploy/meridian-live.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now meridian-live.timer
+```
+
+Le timer tourne à 00:35 UTC. Le service utilise `.env.live`, un verrou
+`flock`, et arme `MERIDIAN_LIVE_CONFIRM=YES` uniquement pour ce chemin
+planifié. Les commandes manuelles restent en `NO`. Voir `deploy/README.md`
+et `docs/LIVE_OPERATIONS.md`.
 
 Garde-fou paper : `paper.py` refuse toujours `execution.mode != "paper"`.
 Le mode réel est un chemin séparé, `live_trade.py`, avec ses propres verrous :
@@ -600,10 +662,14 @@ Actions. Voir la section 8 et `docs/LIVE_CHECKLIST.md`.
 | `python3 -m meridian paper --verify` | Audite l'état papier contre le replay |
 | `python3 -m meridian monitor` | Suivi opérationnel, rolling Sharpe, kill criteria |
 | `python3 -m meridian live` | Dashboard terminal temps réel, avec `--window` |
-| `python3 -m meridian live-status` | Vérifie `.env`, les clés et l'état local du mode réel, sans réseau |
+| `python3 -m meridian connect` | Assistant de connexion exchange, écrit `.env.live` en `0600` |
+| `python3 -m meridian doctor` | Diagnostic du mode réel (`--online` pour tester la clé) |
+| `python3 -m meridian live-status` | Vérifie le fichier de config, les clés et l'état local du mode réel, sans réseau |
 | `python3 -m meridian account` | Lit le compte réel en lecture seule (testnet par défaut, `--mainnet` pour le réel) |
 | `python3 -m meridian trade` | Dry-run : lit le compte et écrit `runs/live/plan.json`, sans ordre |
 | `python3 -m meridian trade --mainnet --execute --confirm` | Envoie réellement les ordres (checklist obligatoire) |
+| `python3 -m meridian reconcile` | Résout les intentions live non terminées |
+| `python3 -m meridian notify --test` | Teste les alertes Telegram |
 | `python3 -m meridian report` | Reconstruit le rapport à partir de la config courante |
 | `python3 -m meridian status` | État des données et du paper |
 | `python3 -m quant_agent ask "..."` | Agent de recherche : outils, backtest, risque, paper |
@@ -623,12 +689,13 @@ Options utiles : `--start`, `--end`, `--initial-equity`, `--cost-multiplier`,
 ## 8. Mode compte réel (opt-in)
 
 Le mode réel est séparé du paper. Il ne s'active **jamais** parce qu'une clé
-est présente dans `.env`. Pour le mainnet, quatre verrous sont nécessaires :
+est présente dans `.env.live`. Pour le mainnet, quatre verrous sont
+nécessaires :
 
 1. `--mainnet` pour quitter le testnet ;
 2. `--execute` pour demander l'envoi ;
 3. `--confirm` pour accepter le risque ;
-4. `MERIDIAN_LIVE_CONFIRM=YES` dans `.env` ou l'environnement.
+4. `MERIDIAN_LIVE_CONFIRM=YES` dans `.env.live` ou l'environnement.
 
 Sans `--execute`, la commande est un **dry-run** : elle lit le compte, calcule
 les ordres et écrit `runs/live/plan.json`, sans rien envoyer.
@@ -638,10 +705,12 @@ les ordres et écrit `runs/live/plan.json`, sans rien envoyer.
 ```bash
 cd /root/meridian
 python3 -m pip install -e ".[live]"     # ajoute ccxt
-cp .env.example .env                    # si .env n'existe pas
+python3 -m meridian connect             # assistant, écrit .env.live en 0600
 ```
 
-Remplir `.env` (jamais commité) :
+Le wizard `connect` remplace la copie manuelle de `.env.example`. Il teste la
+clé en lecture seule avant d'écrire. Pour un remplissage manuel, utiliser
+`.env.live` (jamais commité) :
 
 | Variable | Rôle |
 |---|---|
@@ -652,14 +721,17 @@ Remplir `.env` (jamais commité) :
 | `MERIDIAN_EXCHANGE_SANDBOX` | `true` = testnet (défaut), `false` = mainnet |
 | `MERIDIAN_QUOTE` | Devise de cotation, `USDT` par défaut |
 | `MERIDIAN_LIVE_CONFIRM` | Doit valoir `YES` pour un envoi réel |
-| `MERIDIAN_MAX_ORDER_USD` | Plafond par ordre (défaut 250 $) |
-| `MERIDIAN_MAX_DAILY_TURNOVER_USD` | Plafond de turnover par jour (défaut 1 000 $) |
+| `MERIDIAN_MAX_ORDER_USD` | Plafond par ordre (`connect` écrit 25 $) |
+| `MERIDIAN_MAX_DAILY_TURNOVER_USD` | Plafond de turnover par jour (`connect` écrit 100 $) |
 
 ### Commandes
 
 ```bash
+export MERIDIAN_ENV_FILE=.env.live
+
 # Vérification locale, sans réseau
 python3 -m meridian live-status
+python3 -m meridian doctor
 
 # Lecture seule du compte (testnet par défaut)
 python3 -m meridian account

@@ -140,9 +140,25 @@ class FakeExchange:
     def fetch_account(self, assets):
         return self.account
 
-    def create_order(self, asset, side, qty, order_type="market", price=None, params=None):
+    def create_order(
+        self,
+        asset,
+        side,
+        qty,
+        order_type="market",
+        price=None,
+        params=None,
+        client_order_id=None,
+    ):
         self.orders.append(
-            {"asset": asset, "side": side, "qty": qty, "type": order_type, "price": price}
+            {
+                "asset": asset,
+                "side": side,
+                "qty": qty,
+                "type": order_type,
+                "price": price,
+                "client_order_id": client_order_id,
+            }
         )
         return {"id": f"fake-{len(self.orders)}"}
 

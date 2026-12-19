@@ -8,9 +8,14 @@ Commandes :
     monitor    suivi opérationnel, rolling Sharpe et kill criteria
     live       tableau de bord terminal temps réel, sans web
     live-status vérifie .env et l'état local du mode réel, sans réseau
+    connect    assistant de connexion exchange, écrit .env.live en 0600
+    doctor     diagnostic local/online du mode réel
     account    lit le compte réel (lecture seule, testnet par défaut)
     trade      planifie ou exécute un rééquilibrage réel (opt-in explicite)
-    report     reconstruit le rapport à partir de la configuration courante
+    reconcile  résout les intentions live non terminées
+    notify     teste les alertes Telegram
+    report     reconstruit le rapport à partir de la configuration courante,
+               ou --run <tag> depuis un run existant (sans rejouer le backtest)
     status     état des données et du paper trading
 """
 from __future__ import annotations
@@ -63,6 +68,13 @@ def _load_cfg(args) -> dict:
         with open(args.config, "r", encoding="utf-8") as fh:
             overrides = json.load(fh)
     return load_config(overrides=overrides)
+
+
+def _apply_env_file(args) -> None:
+    """Force le fichier .env choisi par l'utilisateur pour cette commande."""
+    path = getattr(args, "env_file", None)
+    if path:
+        os.environ["MERIDIAN_ENV_FILE"] = os.path.abspath(os.path.expanduser(path))
 
 
 def _read_research() -> dict | None:
@@ -127,9 +139,24 @@ def cmd_backtest(args) -> int:
 
 
 def cmd_report(args) -> int:
+    if getattr(args, "run", None):
+        return cmd_report_from_run(args)
     cfg = _load_cfg(args)
     research = _read_research()
     _run_backtest(cfg, args, research=research)
+    return 0
+
+
+def cmd_report_from_run(args) -> int:
+    from .report import build_report_from_run
+
+    run = getattr(args, "run")
+    if not os.path.isdir(run):
+        run = os.path.join(ROOT, "runs", run)
+    path = build_report_from_run(run, research=_read_research())
+    print(f"Rapport reconstruit depuis le run : {os.path.abspath(run)}")
+    print(f"Rapport  : {path}")
+    print(f"Dernier  : {os.path.join(ROOT, 'reports', 'latest.html')}")
     return 0
 
 
@@ -266,6 +293,7 @@ def cmd_live(args) -> int:
 
 
 def cmd_live_status(args) -> int:
+    _apply_env_file(args)
     payload = live_status()
     if args.json:
         print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
@@ -274,7 +302,52 @@ def cmd_live_status(args) -> int:
     return 0
 
 
+def cmd_connect(args) -> int:
+    from .connect import ConnectError, run_connect
+
+    try:
+        return run_connect(args)
+    except ConnectError as exc:
+        print(f"ERREUR connexion : {exc}", file=sys.stderr)
+        return 2
+
+
+def cmd_doctor(args) -> int:
+    from . import doctor as doctor_mod
+
+    _apply_env_file(args)
+    return doctor_mod.run(args)
+
+
+def cmd_reconcile(args) -> int:
+    from . import reconcile as reconcile_mod
+
+    _apply_env_file(args)
+    return reconcile_mod.run(args)
+
+
+def cmd_notify(args) -> int:
+    from . import notify as notify_mod
+
+    _apply_env_file(args)
+    message = args.message or "Meridian — test de notification."
+    if not args.test and not args.message:
+        print("Utilise --test ou --message pour envoyer une notification.")
+        return 1
+    ok = notify_mod.send(message)
+    if ok:
+        print("Notification Telegram envoyée.")
+        return 0
+    print(
+        "Notification non envoyée : vérifie MERIDIAN_TELEGRAM_BOT_TOKEN et "
+        "MERIDIAN_TELEGRAM_CHAT_ID.",
+        file=sys.stderr,
+    )
+    return 2
+
+
 def cmd_account(args) -> int:
+    _apply_env_file(args)
     cfg = _load_cfg(args)
     try:
         run_account(
@@ -290,6 +363,7 @@ def cmd_account(args) -> int:
 
 
 def cmd_trade(args) -> int:
+    _apply_env_file(args)
     cfg = _load_cfg(args)
     try:
         payload = run_trade(
@@ -306,8 +380,20 @@ def cmd_trade(args) -> int:
         )
         if args.json:
             print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+        if args.execute:
+            from . import notify as notify_mod
+
+            equity = payload.get("equity_after")
+            notify_mod.notify(
+                "live",
+                f"{payload.get('orders_sent', 0)} ordre(s) envoyé(s)"
+                + (f" · equity {equity:,.2f} $" if isinstance(equity, (int, float)) else ""),
+            )
         return 0
     except (LiveTradingError, ExchangeError) as exc:
+        from . import notify as notify_mod
+
+        notify_mod.notify("erreur", str(exc))
         print(f"ERREUR mode réel : {exc}", file=sys.stderr)
         return 2
 
@@ -386,14 +472,44 @@ def build_parser() -> argparse.ArgumentParser:
         "live-status",
         help="vérifier .env, les clés et l'état local du mode réel (sans réseau)",
     )
+    p_lst.add_argument("--env-file", help="fichier .env à utiliser (défaut: .env)")
     p_lst.add_argument("--json", action="store_true", help="sortie JSON")
     p_lst.set_defaults(func=cmd_live_status)
+
+    p_co = sub.add_parser(
+        "connect",
+        help="assistant de connexion exchange, écrit .env.live en 0600",
+    )
+    p_co.add_argument("--env-file", help="fichier à écrire (défaut: .env.live)")
+    p_co.add_argument("--exchange", help="identifiant ccxt (binance, bybit, okx, ...)")
+    p_co.add_argument("--mainnet", action="store_true", help="configurer le mainnet (sinon testnet)")
+    p_co.add_argument("--quote", help="devise de cotation (défaut: USDT)")
+    p_co.add_argument("--max-order-usd", type=float, help="plafond par ordre")
+    p_co.add_argument("--max-turnover-usd", type=float, help="plafond de turnover journalier")
+    p_co.add_argument("--skip-test", action="store_true", help="ne pas tester la clé en lecture seule")
+    p_co.add_argument("--force", action="store_true", help="remplacer le fichier sans confirmation")
+    p_co.add_argument(
+        "--non-interactive",
+        action="store_true",
+        help="lire les secrets dans MERIDIAN_CONNECT_* (CI)",
+    )
+    p_co.set_defaults(func=cmd_connect)
+
+    p_doc = sub.add_parser(
+        "doctor",
+        help="diagnostic local/online du mode réel",
+    )
+    p_doc.add_argument("--env-file", help="fichier .env à utiliser")
+    p_doc.add_argument("--online", action="store_true", help="tester la connexion en lecture seule")
+    p_doc.add_argument("--json", action="store_true", help="sortie JSON")
+    p_doc.set_defaults(func=cmd_doctor)
 
     p_acc = sub.add_parser(
         "account",
         help="lire le compte réel en lecture seule (testnet par défaut)",
     )
     p_acc.add_argument("--config", help="fichier JSON de surcharge")
+    p_acc.add_argument("--env-file", help="fichier .env à utiliser")
     p_acc.add_argument("--mainnet", action="store_true", help="utiliser le compte mainnet (sinon testnet)")
     p_acc.add_argument("--exchange", help="identifiant ccxt (binance, kraken, okx, ...)")
     p_acc.add_argument("--json", action="store_true", help="sortie JSON")
@@ -404,6 +520,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="dry-run par défaut, ou exécution réelle avec --execute --confirm",
     )
     p_tr.add_argument("--config", help="fichier JSON de surcharge")
+    p_tr.add_argument("--env-file", help="fichier .env à utiliser")
     p_tr.add_argument("--mainnet", action="store_true", help="utiliser le compte mainnet (sinon testnet)")
     p_tr.add_argument("--exchange", help="identifiant ccxt (binance, kraken, okx, ...)")
     p_tr.add_argument("--execute", action="store_true", help="envoyer réellement les ordres")
@@ -415,8 +532,34 @@ def build_parser() -> argparse.ArgumentParser:
     p_tr.add_argument("--json", action="store_true", help="sortie JSON")
     p_tr.set_defaults(func=cmd_trade)
 
+    p_rec = sub.add_parser(
+        "reconcile",
+        help="résoudre les intentions live non terminées",
+    )
+    p_rec.add_argument("--env-file", help="fichier .env à utiliser")
+    p_rec.add_argument("--online", action="store_true", help="interroger l'exchange en lecture seule")
+    p_rec.add_argument("--accept", metavar="CLIENT_ORDER_ID", help="marquer une intention comme envoyée (vérifiée)")
+    p_rec.add_argument("--fail", metavar="CLIENT_ORDER_ID", help="marquer une intention comme non envoyée")
+    p_rec.add_argument("--repair-state", action="store_true", help="réparer last_bar et le turnover depuis le journal")
+    p_rec.add_argument("--yes", action="store_true", help="confirmer une résolution manuelle")
+    p_rec.add_argument("--json", action="store_true", help="sortie JSON")
+    p_rec.set_defaults(func=cmd_reconcile)
+
+    p_not = sub.add_parser(
+        "notify",
+        help="tester les alertes Telegram",
+    )
+    p_not.add_argument("--env-file", help="fichier .env à utiliser")
+    p_not.add_argument("--test", action="store_true", help="envoyer un message de test")
+    p_not.add_argument("--message", help="message à envoyer")
+    p_not.set_defaults(func=cmd_notify)
+
     p_rep = sub.add_parser("report", help="reconstruire le rapport HTML")
     add_common(p_rep)
+    p_rep.add_argument(
+        "--run",
+        help="reconstruit le rapport à partir d'un run existant (tag ou chemin), sans rejouer le backtest",
+    )
     p_rep.set_defaults(func=cmd_report)
 
     p_st = sub.add_parser("status", help="état des données et du paper")

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -77,6 +78,7 @@ class LiveOrder:
     status: str = "planned"
     order_id: str = ""
     error: str = ""
+    client_order_id: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -90,7 +92,192 @@ class LiveOrder:
             "status": self.status,
             "order_id": self.order_id,
             "error": self.error,
+            "client_order_id": self.client_order_id,
         }
+
+
+def make_client_order_id(bar: str, asset: str, side: str) -> str:
+    """Identifiant client déterministe pour une bougie, un actif et un sens.
+
+    Il reste identique si le processus est relancé sur la même bougie. Les
+    exchanges qui le supportent refusent alors le doublon ; les autres sont
+    couverts par le journal d'intentions et la réconciliation.
+    """
+    raw = f"MRD-{bar or 'NOBAR'}-{asset}-{side}".upper()
+    safe = "".join(ch for ch in raw if ch.isalnum() or ch in "-_")
+    return safe[:36]
+
+
+def read_journal(path: str | None = None) -> list[dict]:
+    """Lit le journal append-only, en ignorant les lignes corrompues."""
+    path = path or LIVE_JOURNAL_PATH
+    if not os.path.exists(path):
+        return []
+    records: list[dict] = []
+    with open(path, "r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(record, dict):
+                records.append(record)
+    return records
+
+
+def _client_id(record: dict) -> str:
+    direct = str(record.get("client_order_id") or "")
+    if direct:
+        return direct
+    order = record.get("order") or {}
+    return str(order.get("client_order_id") or "")
+
+
+def pending_intents(path: str | None = None) -> list[dict]:
+    """Intentions sans issue connue (ni sent, ni failed, ni recovered)."""
+    records = read_journal(path)
+    resolved: set[str] = set()
+    for record in records:
+        if record.get("type") in ("sent", "failed", "recovered", "skipped"):
+            cid = _client_id(record)
+            if cid:
+                resolved.add(cid)
+    pending: list[dict] = []
+    seen: set[str] = set()
+    for record in records:
+        if record.get("type") != "intent":
+            continue
+        cid = _client_id(record)
+        if not cid or cid in resolved or cid in seen:
+            continue
+        pending.append(record)
+        seen.add(cid)
+    return pending
+
+
+def journal_event(kind: str, **fields: Any) -> None:
+    """Ajoute un événement horodaté au journal live."""
+    _append_jsonl(LIVE_JOURNAL_PATH, {"type": kind, "at": _now(), **fields})
+
+
+def _bar_traces(bar: str, path: str | None = None) -> list[dict]:
+    """Traces d'ordres confirmés envoyés pour une bougie.
+
+    Les simples intentions ne comptent pas : elles sont traitées par
+    ``pending_intents``. Une intention abandonnée (``failed``) ne doit pas
+    bloquer un nouveau run.
+    """
+    return [
+        record
+        for record in read_journal(path)
+        if record.get("bar") == bar
+        and record.get("type") in ("sent", "recovered")
+    ]
+
+
+def _client_id_from_exchange_order(order: dict) -> str:
+    for key in ("clientOrderId", "client_order_id", "orderLinkId", "clOrdId", "clientOid"):
+        value = order.get(key)
+        if value:
+            return str(value)
+    info = order.get("info") or {}
+    for key in ("clientOrderId", "orderLinkId", "clOrdId", "clientOid"):
+        value = info.get(key)
+        if value:
+            return str(value)
+    return ""
+
+
+def preflight_execution(
+    exchange,
+    state: LiveState | None,
+    signal: SignalSnapshot,
+    assets: list[str],
+) -> list[str]:
+    """Bloque un run live si un doublon ou un ordre orphelin est possible."""
+    notes: list[str] = []
+    pending = pending_intents()
+    unresolved: list[dict] = []
+    fetch_by_client = getattr(exchange, "fetch_order_by_client_id", None)
+    for record in pending:
+        order = record.get("order") or {}
+        asset = str(order.get("asset") or "")
+        cid = _client_id(record)
+        if not asset or not cid or not callable(fetch_by_client):
+            unresolved.append(record)
+            continue
+        try:
+            found = fetch_by_client(asset, cid)
+        except Exception as exc:
+            unresolved.append(record)
+            notes.append(f"{cid}: vérification exchange impossible ({exc})")
+            continue
+        if found:
+            journal_event(
+                "recovered",
+                client_order_id=cid,
+                order_id=str(found.get("id", "")),
+                bar=record.get("bar", ""),
+                source="preflight",
+                order=record.get("order") or {},
+            )
+            notes.append(f"{cid}: ordre retrouvé sur l'exchange")
+        else:
+            unresolved.append(record)
+    if unresolved:
+        ids = ", ".join(_client_id(record) or "?" for record in unresolved)
+        raise LiveTradingError(
+            "intentions non résolues dans le journal : "
+            f"{ids}. Vérifie l'exchange puis lance "
+            "`python -m meridian reconcile --online` ou `reconcile --accept <id> --yes`. "
+            "Aucun nouvel ordre ne sera envoyé."
+        )
+
+    traces = _bar_traces(signal.last_bar)
+    if traces and (state is None or state.last_bar != signal.last_bar):
+        raise LiveTradingError(
+            f"des traces d'exécution existent pour la bougie {signal.last_bar} "
+            "mais l'état live n'est pas à jour. Lance "
+            "`python -m meridian reconcile --repair-state` après vérification "
+            "du compte. Aucun nouvel ordre ne sera envoyé."
+        )
+    if state is not None and state.last_bar == signal.last_bar:
+        raise LiveTradingError(
+            f"la bougie {signal.last_bar} a déjà été exécutée "
+            f"(dernier run {state.last_run or '—'}). Rerun refusé."
+        )
+    if state is not None and state.last_bar and signal.last_bar < state.last_bar:
+        raise LiveTradingError(
+            f"signal {signal.last_bar} antérieur à l'état live {state.last_bar} : "
+            "refus d'exécuter une bougie plus ancienne."
+        )
+
+    fetch_open = getattr(exchange, "fetch_open_orders", None)
+    if callable(fetch_open):
+        try:
+            open_orders = fetch_open(assets)
+        except Exception as exc:
+            raise LiveTradingError(
+                "impossible de vérifier les ordres ouverts : "
+                f"{exc}. Aucun ordre ne sera envoyé."
+            ) from exc
+        ours = [
+            order
+            for order in open_orders or []
+            if _client_id_from_exchange_order(order).startswith("MRD-")
+        ]
+        if ours:
+            ids = ", ".join(
+                _client_id_from_exchange_order(order) or "?" for order in ours
+            )
+            raise LiveTradingError(
+                f"ordres Meridian encore ouverts : {ids}. "
+                "Annule-les ou réconcilie-les avant un nouveau run."
+            )
+    return notes
 
 
 @dataclass
@@ -590,6 +777,19 @@ def run_trade(
                 f"{'testnet' if account.sandbox else 'mainnet'}). "
                 "Archivez runs/live/state.json avant de changer d'environnement."
             )
+        preflight_notes: list[str] = []
+        if execute:
+            preflight_notes = preflight_execution(
+                exchange, state, signal, list(cfg.get("universe", []))
+            )
+        else:
+            pending = pending_intents()
+            if pending:
+                preflight_notes.append(
+                    f"{len(pending)} intention(s) live en attente : dry-run seulement, "
+                    "aucun ordre ne sera envoyé"
+                )
+
         orders, notes = plan_orders(
             account,
             signal.targets,
@@ -599,8 +799,11 @@ def run_trade(
             max_turnover_usd=turnover_limit,
             reasons=signal.reasons,
         )
+        notes = preflight_notes + notes
+        run_id = f"{signal.last_bar}-{uuid.uuid4().hex[:8]}"
         plan = {
             "generated_at": _now(),
+            "run_id": run_id,
             "execute": execute,
             "exchange": account.exchange_id,
             "sandbox": account.sandbox,
@@ -640,6 +843,16 @@ def run_trade(
                 )
                 notes.append(f"{order.asset}: {order.error}")
                 continue
+            order.client_order_id = make_client_order_id(
+                signal.last_bar, order.asset, order.side
+            )
+            journal_event(
+                "intent",
+                run_id=run_id,
+                bar=signal.last_bar,
+                client_order_id=order.client_order_id,
+                order=order.as_dict(),
+            )
             try:
                 raw = exchange.create_order(
                     order.asset,
@@ -647,13 +860,30 @@ def run_trade(
                     order.qty,
                     order_type=order_type,
                     price=order.price if order_type == "limit" else None,
+                    client_order_id=order.client_order_id,
                 )
                 order.status = "sent"
                 order.order_id = str(raw.get("id", ""))
+                journal_event(
+                    "sent",
+                    run_id=run_id,
+                    bar=signal.last_bar,
+                    client_order_id=order.client_order_id,
+                    order_id=order.order_id,
+                    order=order.as_dict(),
+                )
                 sent += 1
             except ExchangeError as exc:
                 order.status = "error"
                 order.error = str(exc)
+                journal_event(
+                    "failed",
+                    run_id=run_id,
+                    bar=signal.last_bar,
+                    client_order_id=order.client_order_id,
+                    error=str(exc),
+                    order=order.as_dict(),
+                )
                 notes.append(f"{order.asset}: {exc}")
                 break
 
@@ -676,6 +906,8 @@ def run_trade(
         state.turnover_usd = previous_turnover + sent_notional
         state.orders = [o.as_dict() for o in orders]
         entry = {
+            "type": "done",
+            "run_id": run_id,
             "run_at": state.last_run,
             "exchange": after.exchange_id,
             "sandbox": after.sandbox,
@@ -714,14 +946,18 @@ def status() -> dict:
     load_env()
     state = LiveState.load()
     settings = exchange_settings()
+    env_path = os.environ.get("MERIDIAN_ENV_FILE") or os.path.join(ROOT, ".env")
+    pending = pending_intents()
     return {
-        "env_file": os.path.exists(os.path.join(ROOT, ".env")),
+        "env_file": os.path.exists(env_path),
+        "env_path": env_path,
         "exchange_id": settings["exchange_id"],
         "sandbox": settings["sandbox"],
         "credentials_present": bool(settings["api_key"] and settings["api_secret"]),
         "confirm": env("MERIDIAN_LIVE_CONFIRM").upper() == "YES",
         "max_order_usd": env_float("MERIDIAN_MAX_ORDER_USD", 250.0),
         "max_turnover_usd": env_float("MERIDIAN_MAX_DAILY_TURNOVER_USD", 1_000.0),
+        "pending_intents": len(pending),
         "state": state.__dict__ if state else None,
     }
 
@@ -731,12 +967,14 @@ def format_status(payload: dict) -> str:
     lines = [
         "MERIDIAN — préparation du mode réel",
         "=" * 50,
-        f"Fichier .env          : {'oui' if payload['env_file'] else 'non'}",
+        f"Fichier .env          : {'oui' if payload['env_file'] else 'non'} "
+        f"({payload.get('env_path', '')})",
         f"Exchange              : {payload['exchange_id']} · {mode}",
         f"Clés API              : {'présentes' if payload['credentials_present'] else 'ABSENTES'}",
         f"MERIDIAN_LIVE_CONFIRM : {'YES' if payload['confirm'] else 'NO'}",
         f"Plafond par ordre     : {payload['max_order_usd']:,.0f} $".replace(",", " "),
         f"Plafond turnover/jour : {payload['max_turnover_usd']:,.0f} $".replace(",", " "),
+        f"Intentions en attente : {payload.get('pending_intents', 0)}",
     ]
     state = payload.get("state")
     if state:
