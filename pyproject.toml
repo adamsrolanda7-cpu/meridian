@@ -29,10 +29,9 @@ dev = ["pytest>=8,<10"]
 
 [project.scripts]
 meridian = "meridian.cli:main"
-quant-agent = "quant_agent.__main__:main"
 
 [tool.setuptools.packages.find]
-include = ["meridian*", "quant_agent*"]
+include = ["meridian*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

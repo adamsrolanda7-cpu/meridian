@@ -24,6 +24,7 @@ htmlcov/
 # Sorties générées (reproductibles par les commandes du README)
 runs/
 reports/
+data/download_errors.json
 
 # Système et éditeurs
 .DS_Store

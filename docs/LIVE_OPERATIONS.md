@@ -2,7 +2,8 @@
 
 Meridian live est conçu pour une stratégie **journalière**. Le run planifié
 tourne après la clôture UTC (00:00), en général à 00:35 UTC. Il n'y a pas de
-processus permanent : chaque exécution est un job systemd.
+processus permanent : chaque exécution est un job ponctuel lancé par cron, un
+planificateur local ou `scripts/live.sh`.
 
 ## Fichiers critiques
 
@@ -106,12 +107,10 @@ Ne jamais trader sur des données synthétiques ou un cache incomplet.
 
 ## Kill switch
 
-```bash
-sudo systemctl disable --now meridian-live.timer
-```
-
-Puis révoquer la clé API, annuler les ordres ouverts, et vendre manuellement
-si nécessaire. Ne réarmer qu'après avoir compris l'incident.
+1. Désactiver le planificateur (cron, timer local ou lancement manuel).
+2. Révoquer la clé API sur l'exchange.
+3. Annuler les ordres ouverts, et vendre manuellement si nécessaire.
+4. Ne réarmer qu'après avoir compris l'incident.
 
 ## Tests à faire en testnet
 

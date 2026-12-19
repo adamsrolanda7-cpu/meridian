@@ -28,24 +28,18 @@ python3 -m meridian download
 # 2) backtest complet + rapport HTML
 python3 -m meridian backtest --tag final
 
-# 3) validation IS/OOS, walk-forward, Monte Carlo, stress de coûts
-python3 -m meridian research --tag research-8assets
-
-# 4) paper trading persistant
+# 3) paper trading persistant
 python3 -m meridian paper --init
 python3 -m meridian paper
 
-# 5) vérifier le paper contre le replay, puis suivre les kill criteria
+# 4) vérifier le paper contre le replay, puis suivre les kill criteria
 python3 -m meridian paper --verify
 python3 -m meridian monitor
 
-# 6) dashboard terminal temps réel (sans web)
-python3 -m meridian live
-
-# 7) état du desk
+# 5) état du desk
 python3 -m meridian status
 
-# 8) mode compte réel — opt-in, testnet par défaut, dry-run par défaut
+# 6) mode compte réel — opt-in, testnet par défaut, dry-run par défaut
 python3 -m pip install -e ".[live]"
 cp .env.example .env        # si absent, puis remplir les clés
 python3 -m meridian live-status
@@ -54,26 +48,11 @@ python3 -m meridian trade    # plan seulement, aucun ordre envoyé
 # Envoi réel : lire docs/LIVE_CHECKLIST.md, puis
 # python3 -m meridian trade --mainnet --execute --confirm
 
-# 9) copilote de recherche quant (paper only, provider mock par défaut)
-python3 -m quant_agent strategies
-python3 -m quant_agent ask "Fais un backtest trend momentum sur 2 ans"
-
 # tests
 python3 -m pytest -q
 ```
 
-Le CLI `quant-agent` est documenté dans
-[`docs/QUANT_AGENT_CLI.md`](docs/QUANT_AGENT_CLI.md). Il peut aussi être
-utilisé comme agent avec un provider OpenAI-compatible (OpenRouter, Groq,
-Ollama) ; le provider `mock` reste le défaut, sans clé API.
-
-Pour observer le paper dans le terminal, sans clé et en lecture seule :
-
-```bash
-./watch.sh
-```
-
-Le rapport est écrit dans `runs/<tag>/report.html` et copié dans
+Le rapport HTML est écrit dans `runs/<tag>/report.html` et copié dans
 `reports/latest.html`. Le memo de séance est dans `runs/<tag>/memo.md`.
 Le suivi opérationnel est écrit dans `runs/monitor.json` et `runs/monitor.md`.
 
@@ -386,8 +365,7 @@ Le paper trading est un **replay déterministe**, pas un connecteur broker :
 - l'état est persisté dans `runs/paper/state.json`, le journal en JSONL dans
   `runs/paper/journal.jsonl`, le memo dans `runs/paper/memo.md` ;
 - le dernier snapshot structuré du moteur est écrit dans
-  `runs/paper/snapshot.json` : il alimente le dashboard terminal sans
-  recalculer tout le backtest à chaque rafraîchissement ;
+  `runs/paper/snapshot.json` pour l'audit et le suivi ;
 - un changement de configuration est **refusé** : le mandat ne dérive pas en
   silence. Il faut archiver l'état et réinitialiser explicitement.
 
@@ -429,102 +407,20 @@ jamais silencieusement un écart.
 Au démarrage du paper, le Sharpe glissant est en `WATCH` car l'historique est
 trop court (< 60 jours). Ce n'est pas une alerte de performance.
 
-### Dashboard terminal temps réel
+### Rapport HTML
 
-`python3 -m meridian live` ouvre un tableau de bord plein écran dans le
-terminal. Il n'y a **pas de serveur web**, pas de navigateur et pas de port
-réseau : tout reste dans la session terminal.
-
-Le lanceur `./watch.sh` fait la même chose en un clic, en **lecture seule** :
-il n'exécute pas le paper et n'écrit pas le monitor. Aucune clé API n'est
-nécessaire pour observer l'état local.
-
-Par défaut, il tourne en mode `--offline` : il lit uniquement le cache
-`data/` et ne lance **aucun téléchargement**. Si le cache est absent, le
-message indique d'exécuter `python3 -m meridian download`.
+Le backtest produit un rapport HTML autonome (graphiques SVG inline, sans
+serveur ni dépendance externe) dans `runs/<tag>/report.html`, copié dans
+`reports/latest.html`. Le memo de séance est dans `runs/<tag>/memo.md`.
 
 ```bash
-./watch.sh                              # texte continu, sans curses
-./watch.sh --plain                      # une trame, puis quitter
-./watch.sh --window                     # tente une nouvelle fenêtre terminal
-./watch.sh --interval 2                 # rafraîchissement toutes les 2 s
+python3 -m meridian backtest --tag final   # backtest + rapport HTML
+python3 -m meridian report                 # reconstruit le rapport
+python3 -m meridian report --run final     # depuis un run existant
 ```
 
-Les commandes directes restent disponibles :
-
-```bash
-python3 -m meridian live                 # plein écran, rafraîchi en continu
-python3 -m meridian live --window        # tente une nouvelle fenêtre terminal
-python3 -m meridian live --plain         # une trame texte, puis quitter
-python3 -m meridian live --follow        # texte continu, sans curses
-python3 -m meridian live --offline       # cache local uniquement, sans réseau
-```
-
-Ce dashboard affiche l'état **local** (`runs/`). Le bot cloud publie son état
-sur la branche privée `meridian-state` ; le consulter depuis une autre machine
-demande un accès GitHub. Ce n'est pas une clé d'exchange ni une clé de modèle
-AI.
-
-Pour un affichage continu dans une autre fenêtre sans interface graphique,
-`--follow` peut écrire dans un fichier suivi par `tail` :
-
-```bash
-python3 -m meridian live --follow --interval 10 > runs/live.log 2>&1 &
-tmux new-session -d -s meridian "tail -n 300 -f runs/live.log"
-tmux attach -t meridian                  # détacher : Ctrl-b puis d
-```
-
-Arrêt : `tmux kill-session -t meridian` puis
-`pkill -f "meridian live --follow"`.
-
-### Lancer hors OpenCode (Termux)
-
-OpenCode tourne dans un conteneur Ubuntu géré par `proot-distro`, avec son
-propre Python. Le dashboard doit donc être lancé **dans ce conteneur**, pas
-avec le Python de Termux.
-
-Depuis Termux, après avoir quitté OpenCode :
-
-```bash
-proot-distro login ubuntu -- bash -lc 'cd /root/meridian && exec python3 -m meridian live'
-```
-
-ou, avec le lanceur fourni :
-
-```bash
-bash ~/meridian-live.sh
-```
-
-Si tu veux un affichage détaché, lance ce script dans tmux côté Termux :
-
-```bash
-tmux new -s meridian 'bash ~/meridian-live.sh'
-tmux attach -t meridian      # détacher : Ctrl-b puis d
-```
-
-Le dashboard est une interface **terminal plein écran**, pas une fenêtre
-graphique Android ni un navigateur. `q` quitte et rend la main au shell.
-
-Le dashboard affiche :
-
-- l'heure et l'état `OK` / `WATCH` / `ALERT` ;
-- la dernière bougie, le retard, la source et le compte à rebours de clôture ;
-- le régime, la breadth, l'ADX et la volatilité percentile ;
-- l'equity, le cash, l'exposition, le drawdown et les intentions ;
-- les signaux tendance / mean-reversion / XSMOM et les poids cibles ;
-- les positions, les stops et les intentions pour l'ouverture suivante ;
-- les contrôles du monitor et les derniers événements du journal.
-
-Touches : `q` quitter, `r` rafraîchir, `p` exécuter le paper, `d` télécharger
-les données, `a` activer/désactiver l'exécution automatique, `f` activer le
-téléchargement périodique, `↑` / `↓` défiler.
-
-L'exécution automatique ne se déclenche **que si une nouvelle bougie clôturée
-est disponible** ; elle ne rejoue pas la même séance en boucle. Le dashboard
-réutilise `runs/paper/snapshot.json` pour rester fluide et ne recalcule le
-monitor complet que périodiquement ou sur demande. En environnement sans
-affichage graphique, `--window` ne peut pas ouvrir de fenêtre : le dashboard
-démarre alors dans le terminal courant.
+Le rapport contient les métriques de performance, les courbes d'equity et de
+drawdown, l'allocation, les trades et le memo de décision.
 
 ### Cadence d'exécution et hébergement
 
@@ -542,10 +438,6 @@ Le rééquilibrage n'a lieu que tous les **14 jours**
 l'échelle du gouverneur change, ou si une position mean-reversion doit
 sortir. La plupart des jours ne produisent donc aucun nouvel ordre.
 
-Le dashboard `live` est uniquement un affichage : 5 s entre deux trames,
-snapshot recalculé toutes les 30 s, monitor toutes les 300 s. Il ne faut pas
-confondre cette cadence d'affichage avec la cadence de trading.
-
 Le script `scripts/daily.sh` enchaîne les trois étapes avec un verrou pour
 éviter deux exécutions simultanées. Cron quotidien à 00:15 UTC :
 
@@ -553,10 +445,10 @@ Le script `scripts/daily.sh` enchaîne les trois étapes avec un verrou pour
 15 0 * * * /root/meridian/scripts/daily.sh >> /root/meridian/runs/daily.log 2>&1
 ```
 
-Sur un VPS, un timer `systemd` peut remplacer cron. Un petit serveur
-1 vCPU / 1 Go suffit ; aucun port à ouvrir, aucune clé d'exchange, aucun
-ordre réel. Sur Android/Termux, cron n'est pas installé et le système peut
-suspendre les tâches : un VPS est plus fiable pour l'hébergement.
+Le paper local ne nécessite aucune clé d'exchange et aucun ordre réel.
+Sur Android/Termux, cron n'est pas installé et le système peut suspendre les
+tâches : lancer `scripts/daily.sh` manuellement ou depuis un planificateur
+qui reste actif.
 
 ### Brancher un compte réel : `connect`
 
@@ -601,51 +493,12 @@ python3 -m meridian reconcile --repair-state
 `reconcile` ne devine jamais : `--accept` et `--fail` exigent `--yes` après
 vérification manuelle sur l'exchange.
 
-### GitHub Actions (option cloud)
+### Garde-fou paper / réel
 
-Le workflow `.github/workflows/meridian-daily.yml` exécute la séance chaque
-jour à 00:30 UTC. Il peut aussi être lancé à la main depuis l'onglet Actions
-(`Run workflow`).
-
-- l'état du paper est conservé sur la branche `meridian-state` ; ne pas la
-  supprimer ;
-- au premier run, le paper est initialisé à la dernière bougie clôturée ;
-- les données sont téléchargées avec `--force`, puis mises en cache ;
-- aucun secret, aucune clé d'exchange, aucun ordre réel : le workflow cloud
-  reste strictement paper ;
-- le job passe en rouge si le monitor est en `ALERT`, si le paper diverge ou
-  si les données réelles sont indisponibles.
-
-Le workflow s'exécute uniquement sur la branche par défaut. Si le push de la
-branche d'état est refusé, autoriser l'écriture dans Settings → Actions →
-General → Workflow permissions. GitHub peut retarder les crons et désactive
-les workflows planifiés après 60 jours sans activité du dépôt ;
-`workflow_dispatch` permet de relancer manuellement.
-
-**Le live ne doit pas tourner sur GitHub Actions.** Pas d'IP fixe (donc pas
-d'allowlist API), runners souvent hors de la zone de l'exchange, cron non
-garanti, état persisté par branche/artefact et secrets exposés aux
-dépendances. Garder Actions pour le paper, et exécuter le live sur un VPS
-avec IP fixe :
-
-```bash
-# Sur le VPS, après `connect` et `doctor` :
-sudo cp deploy/meridian-live.service /etc/systemd/system/
-sudo cp deploy/meridian-live.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now meridian-live.timer
-```
-
-Le timer tourne à 00:35 UTC. Le service utilise `.env.live`, un verrou
-`flock`, et arme `MERIDIAN_LIVE_CONFIRM=YES` uniquement pour ce chemin
-planifié. Les commandes manuelles restent en `NO`. Voir `deploy/README.md`
-et `docs/LIVE_OPERATIONS.md`.
-
-Garde-fou paper : `paper.py` refuse toujours `execution.mode != "paper"`.
-Le mode réel est un chemin séparé, `live_trade.py`, avec ses propres verrous :
-`--mainnet`, `--execute`, `--confirm` et `MERIDIAN_LIVE_CONFIRM=YES`. Il ne
-modifie pas l'état du paper et n'est jamais lancé par le workflow GitHub
-Actions. Voir la section 8 et `docs/LIVE_CHECKLIST.md`.
+`paper.py` refuse toujours `execution.mode != "paper"`. Le mode réel est un
+chemin séparé, `live_trade.py`, avec ses propres verrous : `--mainnet`,
+`--execute`, `--confirm` et `MERIDIAN_LIVE_CONFIRM=YES`. Il ne modifie pas
+l'état du paper. Voir la section 8 et `docs/LIVE_CHECKLIST.md`.
 
 ---
 
@@ -655,13 +508,11 @@ Actions. Voir la section 8 et `docs/LIVE_CHECKLIST.md`.
 |---|---|
 | `python3 -m meridian download` | Télécharge les 8 actifs depuis Binance, cache CSV, contrôle qualité |
 | `python3 -m meridian backtest` | Backtest complet, métriques, rapport HTML, memo |
-| `python3 -m meridian research` | IS/OOS, grille, walk-forward, Monte Carlo, stress, sensibilité |
 | `python3 -m meridian paper --init` | Initialise le portefeuille papier |
 | `python3 -m meridian paper` | Exécute une séance papier (replay + intentions) |
 | `python3 -m meridian paper --status` | Affiche l'état papier sans exécuter |
 | `python3 -m meridian paper --verify` | Audite l'état papier contre le replay |
 | `python3 -m meridian monitor` | Suivi opérationnel, rolling Sharpe, kill criteria |
-| `python3 -m meridian live` | Dashboard terminal temps réel, avec `--window` |
 | `python3 -m meridian connect` | Assistant de connexion exchange, écrit `.env.live` en `0600` |
 | `python3 -m meridian doctor` | Diagnostic du mode réel (`--online` pour tester la clé) |
 | `python3 -m meridian live-status` | Vérifie le fichier de config, les clés et l'état local du mode réel, sans réseau |
@@ -672,17 +523,10 @@ Actions. Voir la section 8 et `docs/LIVE_CHECKLIST.md`.
 | `python3 -m meridian notify --test` | Teste les alertes Telegram |
 | `python3 -m meridian report` | Reconstruit le rapport à partir de la config courante |
 | `python3 -m meridian status` | État des données et du paper |
-| `python3 -m quant_agent ask "..."` | Agent de recherche : outils, backtest, risque, paper |
-| `python3 -m quant_agent backtest` | Backtest déterministe avec cache et quotas |
-| `python3 -m quant_agent portfolio` | Portefeuille paper en lecture seule |
-| `python3 -m quant_agent risk` | Rapport de risque et kill switch |
-| `python3 -m quant_agent usage` | Quotas locaux du jour |
 | `python3 -m pytest -q` | Suite de tests |
 
 Options utiles : `--start`, `--end`, `--initial-equity`, `--cost-multiplier`,
-`--tag`, `--config`, `--no-report`, `--json`. Pour le dashboard :
-`--interval`, `--snapshot-interval`, `--monitor-interval`, `--fetch`,
-`--no-auto-run`, `--plain`, `--follow`, `--window`.
+`--tag`, `--config`, `--no-report`, `--json`.
 
 ---
 
@@ -802,17 +646,15 @@ Checklist obligatoire avant le premier ordre réel :
 cd /root/meridian
 
 python3 -m meridian download
-python3 -m meridian research --tag research-8assets
 python3 -m meridian backtest --tag final
 python3 -m meridian paper --init --force
 python3 -m meridian paper --verify
 python3 -m meridian monitor
-python3 -m meridian live --plain
 python3 -m pytest -o addopts="" -q
 ```
 
 Le rapport complet est dans `runs/final/report.html`, copié dans
 `reports/latest.html`. Les exports CSV/JSON sont dans `runs/final/`.
-Le snapshot du dashboard est dans `runs/paper/snapshot.json`.
+Le snapshot du paper est dans `runs/paper/snapshot.json`.
 La configuration est figée dans `config/default.json`. L'ancien état 4 actifs
 est archivé dans `runs/archive/4assets-final/`.
